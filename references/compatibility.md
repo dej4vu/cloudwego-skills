@@ -11,6 +11,7 @@
 | Hertz runtime | `v0.10.6` | |
 | hz | `v0.9.7` | cwgo 内嵌版本；本机独立安装应保持一致 |
 | Go | `1.25` / `1.27` | cwgo 自身用 1.25 构建；生成项目用 1.27 |
+| cwgokit | `v0.2.0` | 核心库 `github.com/dej4vu/cwgokit` + 网关库 `cwgokit/hertz`，两个 module 同步发版 |
 
 这套组合下 fixture 全部通过 `go build` 与 `go test`。升级任一项都要同步更新本表并重跑 fixture。
 
@@ -62,15 +63,31 @@ Kitex `v0.16.3` 生成的流式 handler 不透传请求 ctx。这是生成器行
 
 ### 响应函数签名在两个网关间必须一致
 
-`apigw` 与 `admingw` 共用 `hcommon/pkg/responsex`。给 `responsex` 加参数或改签名时两个网关同时受影响，改完两个都要编译。
+`apigw` 与 `admingw` 共用 `cwgokit/hertz/responsex`。给 `responsex` 加参数或改签名时要先发 cwgokit 新版本，两个网关再升级依赖，改完两个都要编译。
 
-### 网关配置包不能抽到 `hcommon`
+### 网关配置包不能抽到公共库
 
-`hz` 生成的模板按 `<module>/conf` 引用配置包。主参考库曾把它抽成 `hcommon/pkg/confx`，`make gen-gw` 随即失败，又撤回各网关本地。网关配置包一律留在 `app/{gw}/conf/`。
+`hz` 生成的模板按 `<module>/conf` 引用配置包。主参考库曾把它抽成公共库里的 `confx`，`make gen-gw` 随即失败，又撤回各网关本地。网关配置包一律留在 `app/{gw}/conf/`。
 
-### 编码器的位置变过
+### cwgokit 两个 module 的版本要同步
 
-纯编码器最早在 `common/gwjson`，后来迁到 `hcommon/pkg/pbjson`。看到旧文档或旧提交里的 `gwjson`，对应现在的 `pbjson`；API 名字没变（`Get` / `Put` / `Success` / `Error` / `UnmarshalProto`）。
+`hertz/go.mod` 按发布版本引用核心库（`require github.com/dej4vu/cwgokit v0.2.0`），不含 `replace`。业务仓库升级时两个一起升，否则网关库会用一份旧核心库，`bizerr` / `ipx` / `logx` 的行为可能与核心库不一致。
+
+### 公共代码的路径变过
+
+| 曾经 | 现在 |
+|---|---|
+| 业务仓库内 `common/`（零 Hertz） | `github.com/dej4vu/cwgokit`（核心库） |
+| 业务仓库内 `hcommon/pkg/*` | `github.com/dej4vu/cwgokit/hertz/*`（去掉 `pkg/` 一层） |
+| `common/gwjson` | `cwgokit/hertz/pbjson` |
+| `common/mq` | 业务仓库自己的 `mq` 模块（**不进** cwgokit） |
+| `redislock.InitLocker` / `redislock.Locker` 包级单例 | `redislock.NewLocker(client)` 实例，放进 `init.go` 的依赖 |
+| `ratelimit.InitLimiter` / `ratelimit.AllowPerMinute` 包级函数 | `ratelimit.NewLimiter(client)` 实例方法 |
+| `cachex.CountCache.SetKeyPrefix` | 已删除，key 前缀固定为 `count` |
+| `kitex_gen/errno.NewBizError`（已删除） | `cwgokit/bizerr.New`（通用码与业务码同一入口） |
+| `cwgokit/errno`（`v0.2.0` 改名） | `cwgokit/bizerr`；`rpcerrno` 别名不再使用，业务码直接用包名 `errno` |
+
+看到旧文档或旧提交里的这些名字，按上表对应。`pbjson` 的 API 名字没变（`Get` / `Put` / `Success` / `Error` / `MarshalEvent` / `UnmarshalProto`）。
 
 ## 升级流程
 

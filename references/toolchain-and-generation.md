@@ -9,7 +9,7 @@
 | 形态 | 谁在用 | 网关 handler | 响应函数来自 |
 |---|---|---|---|
 | A. `cwgo server --type HTTP` 生成整套 | 对照库 | 委托 `service.NewX(ctx, c).Run(&req)`；两个失败分支都传 `consts.StatusOK` | 生成的 `biz/utils/resp.go` 桩（`c.JSON`），由项目替换 |
-| B. 手工骨架 + 原生 `hz update` 增量 | 主参考库 | 同样委托 service；业务分支传 `consts.StatusBadRequest` | 项目自己的 `hcommon/pkg/responsex` |
+| B. 手工骨架 + 原生 `hz update` 增量 | 主参考库 | 同样委托 service；业务分支传 `consts.StatusBadRequest` | `cwgokit/hertz/responsex` |
 | C. 原生 `hz new` 生成整套 | 新仓库、本 skill 的 fixture | 直接 `c.JSON`，**不**生成 service 层和 `biz/utils` | 自己写 |
 
 三种形态的 handler 都是同一套三分支结构（绑定失败 → 业务失败 → 成功），差别只在失败分支的状态码和响应函数的包路径。形态 A、B 的 service 文件要自己写；形态 C 连 service 都没有，要按 [hertz-gateway.md](hertz-gateway.md) 的形状自己加一层。
@@ -31,9 +31,23 @@ cwgo            v0.1.3   (fork, 嵌入 Kitex v0.16.3 + hz v0.9.7 + thriftgo v0.4
 Kitex runtime   v0.16.4  (go mod tidy 解析结果，生成器 v0.16.3 与之互通)
 Hertz runtime   v0.10.6
 Go              1.25 (cwgo 自身) / 1.27 (生成项目)
+cwgokit         v0.2.0   (核心库与 hertz/ 两个 module 同步发版)
 ```
 
 不要用 PATH 里的 `kitex` 二进制生成 cwgo 仓库的代码。本机 `kitex` 若是 `v0.14.1`，其输出与 cwgo 内置的 `v0.16.3` 不同，混用会让 `kitex_gen` 出现无关 diff。
+
+## 公共库依赖怎么接
+
+`cwgokit` 是独立仓库，业务服务通过 `go.mod` 引用，不走 `replace`：
+
+```
+require github.com/dej4vu/cwgokit v0.2.0          # 所有 Kitex 服务
+require github.com/dej4vu/cwgokit/hertz v0.2.0    # 仅 apigw / admingw
+```
+
+两个 module 的版本号保持同步（核心库打 `vX.Y.Z`，网关库打 `hertz/vX.Y.Z`，指向同一提交）。本地联调 cwgokit 时，在**业务仓库的** `go.work` 里加 `replace github.com/dej4vu/cwgokit vX.Y.Z => ../cwgokit`，不要在 `go.mod` 里加 `replace`——那会让依赖检查（`make check-deps` 之类关掉 `go.work` 跑 `go list`）失败。cwgokit 自己的 `go.work` 只管它内部两个 module，业务仓库不继承。
+
+业务仓库里只走 `replace` 的是**本地模块**：`rpc_gen`、`mq`。cwgokit 是外部依赖，升级靠改 `require` 版本 + `make tidy`。
 
 ## 命令对照
 
@@ -79,10 +93,12 @@ hz update <同上参数>
 
 仓库自带两套 cwgo 模板，`make gen-svc` 直接引用：
 
-- `templates/cwgo/kitex-server/`：服务骨架。生成的 `main.go` 已接 `common/serversuite`（Etcd 注册、trace）、zap 日志、lumberjack 轮转；`infra/rpc/client.go` 生成空壳 `InitClient()` 作扩展点。`main.go`、`conf/`、`dal/` 都是 `skip`，首次生成后归项目维护。
+- `templates/cwgo/kitex-server/`：服务骨架。生成的 `main.go` 已接 `cwgokit/serversuite`（Etcd 注册、trace）、zap 日志、lumberjack 轮转；`infra/rpc/client.go` 生成空壳 `InitClient()` 作扩展点。`main.go`、`conf/`、`dal/` 都是 `skip`，首次生成后归项目维护。
 - `templates/cwgo/kitex-client/`：`rpc_gen/rpc/{svc}` 包装。`init()` 里不建连、不硬编码地址，`DefaultClient()` 未初始化直接 panic，由 `infra/rpc/client.go` 显式装配。
 
 主参考库的 `kitex-client` 模板还是 `range .Imports` 的旧写法（见下文"两个硬伤"），依赖服务里同时有 unary 方法把 `context` 带进来。新增**纯流式**服务前先换成 [templates/cwgo/kitex-client](../templates/cwgo/kitex-client)。
+
+`kitex-server` 模板里的 suite 调用要注意：主参考库模板写的是 `server.WithSuite(serversuite.CommonServerSuite{...})`，但 cwgokit 的 `Options()` 签名是 `([]server.Option, error)`，**不满足 Kitex 的 `Suite` 接口，编译不过**。首次生成后 `main.go` 归项目维护，把它改成 `.Options()` + `panic(err)` + `append(opts, suiteOpts...)`（形态见 [kitex-service.md](kitex-service.md) 的"启动与关闭顺序"）。
 
 形态 A（对照库）的命令：
 
@@ -120,7 +136,9 @@ GOOGLEAPIS_DIR="$(go env GOPATH)/pkg/mod/github.com/grpc-ecosystem/grpc-gateway@
 4. **补齐 `.hz`。** 用 `hz new` 初始化后 `.hz` 要提交，否则别人无法 `hz update`。
 5. **网关 handler 的绑定分支。** 形态 A、B 生成的 handler 把绑定错误和业务错误都发给 `SendErrResponse`。按 [generated-code-boundary.md](generated-code-boundary.md) 的登记约定，把绑定分支改成 `SendBindErrorResponse`——这是允许手改生成物的第二个例外。`hz update` 和 `cwgo server` 重生成都会逐字节保留已有方法体，所以只需改一次。
 
-主参考库的 Makefile 在 `gen-gw` / `gen-admingw` 末尾用 perl 正则把绑定分支自动改写成 `utils.SendBindErrorResponse`。注意这条正则匹配的是 `utils.SendErrResponse`，而 handler 迁到 `hcommon/pkg/responsex` 后调用的是 `responsex.SendErrResponse`——**正则已匹配不到，不要再指望它**。生成后按 [generated-code-boundary.md](generated-code-boundary.md) 的"生成后检查"手动确认新方法。本 skill 不依赖 perl。
+主参考库的 Makefile 在 `gen-gw` / `gen-admingw` 末尾用 perl 正则把绑定分支自动改写成 `utils.SendBindErrorResponse`。注意这条正则匹配的是 `utils.SendErrResponse`，而 handler 迁到 `cwgokit/hertz/responsex` 后调用的是 `responsex.SendErrResponse`——**正则已匹配不到，不要再指望它**。生成后按 [generated-code-boundary.md](generated-code-boundary.md) 的"生成后检查"手动确认新方法。本 skill 不依赖 perl。
+
+碰到仓库 Makefile 里还留着这条失效正则，可以直接提一句"要不要把它改成匹配 `responsex\.` 或删掉"——它是文档漂移的证据，但改不改由仓库维护者定，不要在业务改动里顺手改。
 
 ## cwgo 默认模板里要替换的占位
 
