@@ -22,7 +22,7 @@
 
 - frontmatter 只允许 `name` / `description` / `license` / `allowed-tools` / `metadata` / `compatibility`；`name` 小写数字连字符、≤64 字符、与目录同名；`description` ≤1024 字符。版本号放 `metadata.version`，顶层 `version` 会被官方校验器拒绝。
 - `SKILL.md` ≤500 行；所有 markdown 相对链接指向存在的文件；`references/` 与 `workflows/` 里没有被遗忘的孤儿文档。
-- 过时表述守护：主参考库已经不用的写法（`gormx.Interface`、`validateRequestSession`、`utils.Send*Response`、`c.JSON(consts.StatusOK`、`app/job`）在列出的文档里只能以"遗留 / 已删除 / 对照"的口吻出现。
+- 过时表述守护：主参考库已经不用的写法（`gormx.Interface`、`validateRequestSession`、`utils.Send*Response`、`c.JSON(consts.StatusOK`、`app/job`、`NewBizError` / `IsBizErr` / `rpcerrno` 别名、`cwgokit/errno` 包名）在列出的文档里只能以"遗留 / 已删除 / 对照"的口吻出现。
 - `scripts/` 不调用 perl 或 python；文档里没有内网地址、私钥、硬编码口令。
 
 交叉验证的命令（在独立的 venv 里装，本 skill 的脚本不依赖它）：

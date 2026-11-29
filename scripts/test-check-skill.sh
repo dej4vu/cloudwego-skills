@@ -62,6 +62,7 @@ m_stale_json() {
   mutate_line workflows/add-http-endpoint.md '不带信封' 's#不带信封#不带信封。建议保留 c.JSON(consts.StatusOK, resp)#'
 }
 m_stale_utils_send()    { mutate_line references/troubleshooting.md '已迁到' 's#已迁到#仍在，推荐用#'; }
+m_stale_bizerr()        { mutate_line workflows/add-rpc-method.md 'bizerr.New(bizerr.Params' 's#bizerr.New(bizerr.Params#errno.NewBizError(errno.Err_Params#'; }
 m_perl_call()           { echo 'perl -pi -e s/a/b/' >> scripts/check-toolchain.sh; }
 m_python_call()         { echo 'python3 scripts/x.py' >> scripts/check-toolchain.sh; }
 # 下面三条的样本在运行时拼出来：完整的字面量留在源码里，会被 check-skill.sh 的脱敏检查命中。
@@ -126,6 +127,7 @@ run stale-gormx            "references/data-and-cache.md"                m_stale
 run stale-validate-session "references/hertz-gateway.md"                 m_stale_validate_session
 run stale-json             "workflows/add-http-endpoint.md"              m_stale_json
 run stale-utils-send       "references/troubleshooting.md"               m_stale_utils_send
+run stale-bizerr           "workflows/add-rpc-method.md"                  m_stale_bizerr
 run perl-call              "scripts/check-toolchain.sh"                  m_perl_call
 run python-call            "scripts/check-toolchain.sh"                  m_python_call
 run intranet-ip            "references/architecture.md"                  m_intranet_ip

@@ -159,6 +159,7 @@ references/hertz-gateway.md references/generated-code-boundary.md|validateReques
 references/architecture.md|\bapp/job\b
 references/hertz-gateway.md references/troubleshooting.md references/generated-code-boundary.md|utils\.Send(Success|Err|BindErr)Response
 references/hertz-gateway.md workflows/add-http-endpoint.md|c\.JSON\(consts\.StatusOK
+references/kitex-service.md references/errors-auth-observability.md references/compatibility.md workflows/add-http-endpoint.md workflows/add-rpc-method.md workflows/add-service.md|NewBizError|\brpcerrno\b|cwgokit/errno
 '
 # 两段式判定：命中行先看是否在"肯定"这个写法，是则一律违规；否则带否定/对照语气才放行。
 # 只靠豁免词会被"……这是推荐写法……不要复制这段"这种同行混写绕过。
