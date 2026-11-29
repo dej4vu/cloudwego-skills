@@ -65,6 +65,7 @@ fixture 需要 Go 1.25+。可用官方校验器交叉验证：`agentskills valid
 
 - cwgo `v0.1.3`（[维护中的 fork](https://github.com/dej4vu/cwgo)，上游 `cloudwego/cwgo` 已归档；内嵌 Kitex 生成器 `v0.16.3`、hz `v0.9.7`）
 - Kitex 运行时 `v0.16.4`、Hertz 运行时 `v0.10.6`
+- cwgokit `v0.2.0`（核心库 [dej4vu/cwgokit](https://github.com/dej4vu/cwgokit) + 网关库 `cwgokit/hertz`，两个 module 同步发版）。fixture 自包含、不依赖它；规则文档按它描述。
 
 cwgo 仓库一律用 cwgo 生成，避免 PATH 里的原生 `kitex` / `hz` 版本不一致造成大量无关 diff；网关侧 fork 与原生 hz 两条路线不要在一个仓库里混用。
 
@@ -72,6 +73,7 @@ cwgo 仓库一律用 cwgo 生成，避免 PATH 里的原生 `kitex` / `hz` 版�
 
 - **SSE 流式**协议仍在调整：[references/streaming-sse.md](references/streaming-sse.md)、[workflows/add-streaming-endpoint.md](workflows/add-streaming-endpoint.md) 与 `stream-sse` fixture 暂不作为规范。
 - `fixtures/hertz-greet` 与 [templates/hertz/resp.go.tmpl](templates/hertz/resp.go.tmpl) 仍是旧的三层匹配响应实现，与 [references/hertz-gateway.md](references/hertz-gateway.md) 的 `responsex` 两入口形态待同步。
+- 主参考库的公共代码已抽成独立仓库 `cwgokit`（核心库 + `cwgokit/hertz`），文档按新路径描述；`fixtures/` 仍是单仓自包含形态（不依赖 cwgokit），演示的是形状而不是依赖来源。目标仓库若仍是仓库内 `common/` + `hcommon/`，路径对照见 [references/compatibility.md](references/compatibility.md) 的"公共代码的路径变过"，不要为了对齐 skill 单独发起迁移。
 - [evals/](evals/) 的断言判定逻辑已验证；with/without skill 的完整行为对照评测尚未跑完。
 
 ## 许可证
