@@ -18,7 +18,7 @@
 | `app/{svc}/biz/service/init.go` | 项目维护 | 直接编辑 |
 | `app/{svc}/biz/{dao,model,pack,producer,dal}` | 项目维护 | 直接编辑 |
 | `app/{svc}/infra/rpc/client.go` | 项目维护 | 直接编辑 |
-| `hcommon/pkg/responsex` | 项目维护（网关公共库） | 直接编辑；两个网关共用 |
+| `cwgokit/hertz/responsex` | cwgokit 维护（网关公共库） | 不在业务仓库里改；要改签名先发 cwgokit 新版本 |
 | `app/{svc}/main.go`、`build*.sh`、`conf/` | 生成一次后项目维护（`main.go` 带 `Code generated` 头但模板是 `skip`） | 直接编辑 |
 | `app/{gw}/main.go`、`router.go`、`router_gen.go`、`conf/` | hz 生成一次后项目维护（`skip`） | 直接编辑 |
 | `app/{gw}/biz/handler/{pkg}/sse.go` | 项目维护（流式桥接） | 直接编辑 |
@@ -147,7 +147,7 @@ grep -n 'cloudwego-skills: sse-bridge' app/apigw/biz/handler/<pkg>/sse.go
 
 ## 不属于例外的情形
 
-- 想在普通 handler 里加日志、改状态码、换响应格式 → 改 `responsex` 或 service。
+- 想在普通 handler 里加日志、改状态码、换响应格式 → 改 service；信封本身在 cwgokit 里，要动它得单独发版，不在业务仓库里绕。
 - 想给某个路由加中间件 → 改 `biz/router/{pkg}/middleware.go` 里对应的 `_{method}Mw()`，这个文件是生成器留给用户的扩展点。
 - 想加非 IDL 定义的路由（如第三方支付回调）→ 写在根目录 `router.go` 的 `customizedRegister`，这是 hz 预留的手写入口。
 - 想复用存量代码那种"`Run` 里自己调 `validateRequestSession`"的写法 → 那是未迁移完的遗留，新端点用中间件。

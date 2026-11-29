@@ -160,18 +160,29 @@ _ = d.cacheRepo.InvalidateCache(ctx, id)
 
 ### 计数缓存
 
-`countCache` 只用于"总数短时间陈旧可接受"的后台列表（如登录审计）。Key 必须带实体命名空间，TTL 1~3 分钟：
+`countCache` 只用于"总数短时间陈旧可接受"的后台列表（如登录审计）。TTL 1~3 分钟：
 
 ```go
 cc := cachex.NewCountCache(rdal.RedisClient, time.Minute)
-cc.SetKeyPrefix("user:login_log:v1:count")
+```
+
+`CountCache` 的 key 是 `{prefix}:{md5(where|args)}`，前缀固定为 `count`，构造后**没有**修改入口。多个实体各建一个 `CountCache` 实例时前缀会相同，隔离靠 `QueryCond` 的内容——所以不同实体的 `Where` 文本不能一样（都写 `"1 = 1"` 再靠 `Args` 区分的话会撞 key）。要彻底隔离，把实体名写进 `Where` 的第一段（如 `"entity = 'user_login_log' AND ..."`），或者干脆一实体一实例且过滤维度不同。
+
+失效用 `Key(cond)` 算出 key 再 `InvalidateBatch`，写入时把能确定的过滤组合都算一遍：
+
+```go
+keys := make([]string, 0, len(filters))
+for _, f := range filters {
+    keys = append(keys, d.countCache.Key(d.countCond(f)))
+}
+_ = d.countCache.InvalidateBatch(ctx, keys)
 ```
 
 过滤条件组合无法在写入时全部失效，所以余额、验证码、频控、权限判断等强一致或安全敏感的计数不要缓存。
 
-### 规范领先于代码的地方
+### Namespace：规范领先于代码
 
-`CacheConfig.Namespace` 规范要求必填且格式为 `<service>:<entity>:<schema-version>`，但 `cachex` 代码并不校验，新接入缓存时自己守住。现状只有 `file` 接了 `cacheRepo`、`user` 的登录审计列表接了 `countCache`，其余 DAO 保持 DB-only。
+`CacheConfig.Namespace` 是可选前缀，填了就拼进实体缓存 key（`{namespace}:{keyFunc(id)}`）和条件查询的版本 key（`{namespace}:query:ver`）；不填就退回裸 `keyFunc` 和全局 `query:ver`。cwgokit **不校验**它，但两个实体共用同一个全局 `query:ver` 会互相把对方的条件查询缓存打失效，所以新接入 `cacheRepo` 一律填 `<service>:<entity>:<schema-version>`，并且 `keyFunc` 里也带上前缀（现状 `file` 的 key 是 `file:file:v1:id:%d`，但 `Namespace` 留空了——这是存量遗留，新代码两边都填）。
 
 ## 缓存什么、不缓存什么 `[主]`
 

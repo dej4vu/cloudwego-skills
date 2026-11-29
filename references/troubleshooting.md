@@ -19,9 +19,9 @@
 | struct tag 里仍有 `omitempty`，但期望零值字段保留 | `--unset_omitempty=true` 没经 `--pass` 透传给 hz（cwgo 自身没有这个参数） | 写成 `cwgo server --pass --unset_omitempty=true ...` |
 | 新生成的 handler 里没有 service 调用，直接 `c.JSON` | `hz update` 追加的新方法用的是 hz 原生模板 | 按 [add-http-endpoint.md](../workflows/add-http-endpoint.md) 步骤 3 改成委托形状并手写 service |
 | 新生成的方法绑定分支仍是 `SendErrResponse` | Makefile 里的 perl 正则只匹配旧的 `utils.` 包前缀，handler 已改用 `responsex.`，正则失效 | 手改这一处为 `responsex.SendBindErrorResponse`，见 [generated-code-boundary.md](generated-code-boundary.md) |
-| `hz update` 报找不到 `<module>/conf` 配置包 | 配置包被抽到了 `hcommon` | 配置包留在 `app/{gw}/conf/`，`hz` 按固定路径引用它 |
+| `hz update` 报找不到 `<module>/conf` 配置包 | 配置包被抽到了公共库 | 配置包留在 `app/{gw}/conf/`，`hz` 按固定路径引用它 |
 | 生成后运行期 `proto: file google/api/http.proto is already registered` | cwgo 生成的占位 pb 与其他链路带入的真实 `genproto` 重复注册 | 删掉 `.pb.go` 里指向 `hertz_gen/{github.com,google.golang.org}` 的 blank import，再删这两个占位目录 |
-| 网关生成后 `biz/utils/resp.go` 又出现了 | cwgo 路径每次生成都产出这个桩 | 网关已用 `hcommon/pkg/responsex` 时删掉它，否则两套响应函数并存 |
+| 网关生成后 `biz/utils/resp.go` 又出现了 | cwgo 路径每次生成都产出这个桩 | 网关已用 `cwgokit/hertz/responsex` 时删掉它，否则两套响应函数并存 |
 | `check-proto` 报某字段宽度不符 | `int32` / `int64` 选错 | 按 [idl-contracts.md](idl-contracts.md) 的判定表改；有存储依据的登记到 `WHITELIST` |
 
 ## 编译阶段
@@ -29,10 +29,13 @@
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `no required module provides package .../biz/router` | 生成后没 `go mod tidy` | 在对应 module 里 tidy |
-| `undefined: utils.SendSuccessResponse`（网关） | handler 还引用 `biz/utils`，但该目录已迁到 `hcommon/pkg/responsex` | 把 `utils.` 改成 `responsex.` 并改 import；绑定分支用 `SendBindErrorResponse` |
-| `undefined: SendBindErrorResponse` | 仓库还没有 `hcommon`，或 handler 调的是 `utils.` 包 | 确认 `go.work` 里有 `hcommon`，网关 `go.mod` 有对应 `replace` |
+| `undefined: utils.SendSuccessResponse`（网关） | handler 还引用 `biz/utils`，但该目录已迁到 `cwgokit/hertz/responsex` | 把 `utils.` 改成 `responsex.` 并改 import；绑定分支用 `SendBindErrorResponse` |
+| `undefined: SendBindErrorResponse` | 网关 `go.mod` 没有 require `cwgokit/hertz`，或 handler 调的是 `utils.` 包 | `go get github.com/dej4vu/cwgokit/hertz@vX.Y.Z`，再 `make tidy` |
 | `undefined: context`，出在 `rpc_gen/rpc/{svc}/*_client.go` | 服务只有流式方法 | 用 [templates/cwgo/kitex-client](../templates/cwgo/kitex-client) |
-| 改了网关 service 但 `make build` 报 hcommon 的符号找不到 | `hcommon` 是独立 module，改了公开签名没重新 tidy | 在 `hcommon` 与两个网关里都 `go mod tidy`，两个网关都要编译 |
+| 改了网关 service 但 `make build` 报 `cwgokit/hertz` 的符号找不到 | 网关 `go.mod` 里 require 的 cwgokit 版本没有这个符号 | 升级两个网关的 `cwgokit/hertz` 版本并 `make tidy`；两个网关都要编译 |
+| `client.WithSuite(clientsuite.CommonGrpcClientSuite{...})` 报 `does not implement Suite` | cwgokit 的 `Options()` 多返回一个 `error`，不满足 Kitex 的 `Suite` 接口 | 改成 `suiteOpts, err := ....Options(); if err != nil { panic(err) }; NewClient(name, suiteOpts...)` |
+| `serversuite.CommonServerSuite{...}.Options()` 报错或 main 启动 panic `create etcd registry` | Etcd 地址配错或不可达 | 检查 `conf.GetConf().Registry.RegistryAddress`；`Options()` 在建连失败时返回 error，不要忽略 |
+| 挂了限流的接口全部返回"请稍后再试"，日志 `limiter is not initialized` | `ratelimit.NewLimiter(nil)` 的空实例 fail-closed | 在 `InitDeps` 里确认 Redis 客户端已初始化再 `NewLimiter`，不要传 nil |
 | `xxx is not used` 但那是生成物 | IDL 删了方法，handler 留下孤儿 | 删掉孤儿函数和 import |
 | pack 函数缺字段 | 加了 IDL 字段没补 pack | 手写转换不会报错，编译通过也要补 |
 | `make check-dao` 失败 | DAO 持有 `db *gorm.DB` 字段，或用了已删除的 `gormx.Interface` / `gormx.G` | 执行器统一为 `g gorm.Interface[*model.X]`，见 [data-and-cache.md](data-and-cache.md) |
@@ -44,7 +47,7 @@
 | `deps not initialized: call service.InitDeps` | `InitDeps` 没在 `main` 里调用，或在接收请求后才调 | 启动顺序：`dal.Init → rpc.InitClient → service.InitDeps` |
 | `InitDeps` panic 重复初始化 | `InitDeps` 被调了两次 | 只在 `main` 调一次 |
 | 传了非法 JSON，响应却是"服务繁忙，请稍后再试" | 绑定分支调的是 `SendErrResponse`，绑定错误是无类型错误，被当成非业务错误兜底 | handler 绑定分支改用 `SendBindErrorResponse`；检查 `grep -n 'SendErrResponse' app/apigw/biz/handler/*/*_service.go` 里紧跟 `BindAndValidate` 的那几处 |
-| 明明是参数错误，返回的却是"服务繁忙"且 `code=10000` | 同上 | 同上 |
+| 明明是参数错误，返回的却是"服务繁忙"且 `code=10004` | 同上 | 同上 |
 | 响应里 `int64` 变成了字符串 | protojson 规范，`pbjson` 有意为之 | 前端按字符串 / `BigInt` 处理；不要为了"看起来像数字"改回 `c.JSON` |
 | 前端传 `"id": "123"`（字符串）报参数错误 | 请求绑定没走 protojson | `server.New` 加 `server.WithBindConfig(responsex.BindConfig())` |
 | 前端多传了一个字段就报错 | 同上（protojson 默认 `DiscardUnknown`） | 同上 |

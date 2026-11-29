@@ -6,19 +6,19 @@
 
 解析并校验登录态 → 路由 → 把 HTTP 类型 pack 成 RPC 类型 → 调领域 RPC。不直连数据库，不写领域规则，不持有表。
 
-## 公共代码：`hcommon/` 与 `common/` 的边界 `[主]`
+## 公共代码：cwgokit 两个 module 的边界 `[主]`
 
-网关的公共代码放独立 module `hcommon/`，`apigw` 与 `admingw` 共用。边界只有一条：**`common` 服务于 Kitex RPC，不引入 Hertz 依赖；凡是 import 了 `github.com/cloudwego/hertz` 的公共代码放 `hcommon`**。
+网关的公共代码放独立仓库 `github.com/dej4vu/cwgokit` 的 `hertz/` module，`apigw` 与 `admingw` 共用。边界只有一条：**核心库服务于 Kitex RPC，不引入 Hertz 依赖；凡是 import 了 `github.com/cloudwego/hertz` 的公共代码放 `cwgokit/hertz`**。
 
 | 包 | 内容 |
 |---|---|
-| `hcommon/pkg/pbjson` | 纯编解码：信封 wire 契约、protojson 编解码、`Encoder` 池、SSE 事件编码 |
-| `hcommon/pkg/responsex` | 统一响应信封、请求绑定配置（protojson）、错误分类 |
-| `hcommon/pkg/mw` | 请求 ID、访问日志、客户端 IP、Bearer 解析、CORS |
+| `cwgokit/hertz/pbjson` | 纯编解码：信封 wire 契约、protojson 编解码、`Encoder` 池、SSE 事件编码 |
+| `cwgokit/hertz/responsex` | 统一响应信封、请求绑定配置（protojson）、错误分类 |
+| `cwgokit/hertz/mw` | 请求 ID、访问日志、客户端 IP、Bearer 解析、CORS |
 
-网关里不要再出现 `biz/utils/`（响应信封）和 `biz/mw/{accesslog,clientip,cors}.go` 这类自写副本，它们已经全部抽到 `hcommon`。网关自己的 `biz/mw/auth.go` 只保留与该网关身份模型绑定的部分。
+网关里不要再出现 `biz/utils/`（响应信封）和 `biz/mw/{accesslog,clientip,cors}.go` 这类自写副本，它们已经全部抽到 `cwgokit/hertz`。网关自己的 `biz/mw/auth.go` 只保留与该网关身份模型绑定的部分。`biz/mw/auth.go` 里的 `UserID` / `AdminID` / `AccessToken` 读的是网关自己写入 `RequestContext` 的 key，属于身份模型，**不进公共库**。
 
-**网关配置包是例外，留在各网关本地 `app/{gw}/conf/`**，不要抽到 `hcommon`：`hz` 生成的代码按 `<module>/conf` 固定路径引用它，抽走会让重新生成失败。`conf.GetConf()` / `conf.GetEnv()` / `conf.LogLevel()` 三个入口；`GO_ENV` 为空默认 `test`。
+**网关配置包是例外，留在各网关本地 `app/{gw}/conf/`**，不要抽到 `cwgokit/hertz`：`hz` 生成的代码按 `<module>/conf` 固定路径引用它，抽走会让重新生成失败。`conf.GetConf()` / `conf.GetEnv()` / `conf.LogLevel()` 三个入口；`GO_ENV` 为空默认 `test`。
 
 ## 方法形状 `[主]`
 
@@ -119,10 +119,10 @@ h.Spin()
 
 | 层 | 位置 | 职责 |
 |---|---|---|
-| `responsex` | `hcommon/pkg/responsex` | 三个入口函数 + 错误分类 + 绑定配置；依赖 Hertz |
-| `pbjson` | `hcommon/pkg/pbjson` | 纯编码器：信封 wire 契约、protojson 编解码、`Encoder` 池；不依赖 Hertz |
+| `responsex` | `cwgokit/hertz/responsex` | 三个入口函数 + 错误分类 + 绑定配置；依赖 Hertz |
+| `pbjson` | `cwgokit/hertz/pbjson` | 纯编码器：信封 wire 契约、protojson 编解码、`Encoder` 池；不依赖 Hertz |
 
-`pbjson` 只在 `hcommon` 里，`common/` 下没有它。它不 import Hertz，但服务的是网关 HTTP wire 语义，所以归网关公共库；不要把它移回 `common`。
+`pbjson` 只在 `cwgokit/hertz` 里，核心库下没有它。它不 import Hertz，但服务的是网关 HTTP wire 语义，所以归网关库；不要把它移回核心库。
 
 ### 三个入口
 
@@ -140,7 +140,7 @@ func SendBindErrorResponse(ctx context.Context, c *app.RequestContext, err error
 | 入口 | handler 里的位置 | `err` 来源 | 响应 |
 |---|---|---|---|
 | `SendSuccessResponse` | `Run` 成功后 | — | `code=0, msg="OK", data=<protojson>` |
-| `SendErrResponse` | `Run` 返回 err | RPC 错误、网关 service 自造的 `errno.NewBizError` | 业务错误保留原码原文案；非业务错误 `Err_Params` + "服务繁忙，请稍后再试" |
+| `SendErrResponse` | `Run` 返回 err | RPC 错误、网关 service 自造的业务错误 | 业务错误保留原码原文案；非业务错误 `Err_ServiceErr` + "服务繁忙，请稍后再试" |
 | `SendBindErrorResponse` | `c.BindAndValidate` 失败 | JSON 非法、类型不符、缺参 | 固定 `Err_Params` + "请求参数不合法" |
 
 要点：

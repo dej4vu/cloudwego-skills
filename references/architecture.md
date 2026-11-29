@@ -17,16 +17,39 @@
 │   ├── admingw/          管理端 HTTP 契约
 │   └── errno/            错误码
 ├── rpc_gen/              Kitex 生成物 + cwgo 客户端包装（禁止编辑）
-├── common/               RPC 侧公共库（cachex、gormx、iplocator、logx、mq、queue/kq、redislock、ratelimit …）— 禁止引入 Hertz
-├── hcommon/              网关公共库（pkg/pbjson、pkg/responsex、pkg/mw）— 仅 apigw / admingw 使用
+├── mq/                   业务事件契约（消息结构 + topic 基名常量）— 独立 module，生产者与消费者共用
 └── templates/cwgo/       cwgo 自定义模板
 ```
 
-`go.work` 把 `app/*`、`rpc_gen`、`common`、`hcommon` 串成工作区；每个目录是独立 module，`app/{svc}/go.mod` 通过 `replace` 指向本地模块。
+跨服务通用的运行时组件**不在业务仓库里**，而是独立仓库 [`github.com/dej4vu/cwgokit`](https://github.com/dej4vu/cwgokit)（两个 module）：
+
+```text
+cwgokit/                   核心库 — 面向 Kitex RPC，禁止引入 Hertz
+├── cachex/                GORM + Redis 缓存仓库、计数缓存、单飞
+├── clientsuite/           Kitex 客户端套件（etcd 解析、gRPC、超时、tracing）
+├── serversuite/           Kitex 服务端套件（注册中心、tracing、日志中间件）
+├── cryptox/               AES-GCM 加解密
+├── errno/                 通用业务错误码 + Kitex BizStatusError 辅助
+├── gormx/                 连接池与 not-found 语义转换
+├── iplocator/  ipx/       IP 归属地 / 客户端 IP 解析
+├── logx/                  日志接口与结构化 payload 脱敏
+├── queue/kq/              Kafka 生产者 / 消费者封装（重试、退避、DLQ）
+├── ratelimit/  redislock/ 限流 / 分布式锁
+cwgokit/hertz/             网关库 — 仅 apigw / admingw 使用，可依赖核心库
+├── pbjson/                protojson 编解码、响应信封、SSE 事件编码
+├── responsex/             统一响应信封、protojson 请求绑定、错误分类
+└── mw/                    客户端 IP、请求 ID、访问日志、CORS
+```
+
+拆成两个 module 是为了让纯 RPC 服务不通过 MVS 继承 Hertz 的传递依赖。
+
+`go.work` 把 `app/*`、`rpc_gen`、`mq` 串成工作区；每个目录是独立 module，`app/{svc}/go.mod` 通过 `replace` 指向本地模块，并 `require github.com/dej4vu/cwgokit vX.Y.Z`（网关额外 require `cwgokit/hertz`）。
 
 单个独立服务不需要这套布局，只需保持下文"服务内目录"的形状。
 
-`common` 与 `hcommon` 的边界只有一条：`common` 服务于 Kitex RPC，不引入 Hertz 依赖；凡是 import 了 `github.com/cloudwego/hertz` 的公共代码放 `hcommon`。拿不准时问"这段代码需不需要 `app.RequestContext`"，需要就放 `hcommon`。
+cwgokit 两个 module 的边界只有一条：核心库服务于 Kitex RPC，不引入 Hertz 依赖；凡是 import 了 `github.com/cloudwego/hertz` 的公共代码放 `cwgokit/hertz`。拿不准时问"这段代码需不需要 `app.RequestContext`"，需要就放 `cwgokit/hertz`。
+
+**什么进 cwgokit，什么不进：** 跨服务、与产品无关的通用能力进；业务仓库自己的 `consts`（服务名注册表）与 `mq`（事件 topic / 消息结构体）属于产品契约，留在业务仓库。业务错误码也留在业务仓库的 IDL 里，cwgokit 的 `errno` 只定义跨服务通用码。
 
 ## 服务内目录 `[主]`
 
@@ -66,11 +89,11 @@ app/apigw/
 └── infra/rpc/client.go            ✅
 ```
 
-响应信封、protojson 编解码、请求 ID、访问日志、客户端 IP、CORS 都在 `hcommon/`，网关里不再有 `biz/utils/`。
+响应信封、protojson 编解码、请求 ID、访问日志、客户端 IP、CORS 都在 `cwgokit/hertz`，网关里不再有 `biz/utils/`。
 
-**网关配置包必须留在各网关本地 `app/{apigw,admingw}/conf/`，不要抽到 `hcommon`。** `hz` 生成的代码按 `<module>/conf` 这个固定路径引用配置包，抽走会让 `make gen-gw` 失败。配置加载规则是 `GO_ENV` → `conf/<env>/conf.yaml`，`GO_ENV` 为空时默认 `test`；`os.ExpandEnv` 展开 `${VAR}`，再用 `validator` 校验必填项。网关的 `conf.go` 同时提供 `GetConf()` 与 `LogLevel()`，启动时 `hlog.SetLevel(conf.LogLevel())`。
+**网关配置包必须留在各网关本地 `app/{apigw,admingw}/conf/`，不要抽到 `cwgokit/hertz`。** `hz` 生成的代码按 `<module>/conf` 这个固定路径引用配置包，抽走会让 `make gen-gw` 失败。配置加载规则是 `GO_ENV` → `conf/<env>/conf.yaml`，`GO_ENV` 为空时默认 `test`；`os.ExpandEnv` 展开 `${VAR}`，再用 `validator` 校验必填项。网关的 `conf.go` 同时提供 `GetConf()` 与 `LogLevel()`，启动时 `hlog.SetLevel(conf.LogLevel())`。
 
-IP 归属地库（`common/iplocator`）在网关 `main` 里用配置的 `ip2region.db_path` 初始化；初始化失败只打 WARN，访问日志里的 `ipLocation` 降级为"未知"，不阻塞启动。
+IP 归属地库（`cwgokit/iplocator`）在网关 `main` 里用配置的 `ip2region.db_path` 初始化；初始化失败只打 WARN，访问日志里的 `ipLocation` 降级为"未知"，不阻塞启动。
 
 ## 职责边界 `[主]`
 
@@ -149,23 +172,26 @@ func ShutdownDeps() { /* ... */ }
 
 | 形态 | 用在 | 写法 |
 |---|---|---|
-| `dependencies` + `d()` | 依赖多、有窄接口要注入的编排型服务（对话、记忆） | `d().memoryDAO.…`、`d().characterClient.…` |
-| 包级变量 | 依赖少、DAO 为主的服务（用户、短信、文件、风控、计费、管理员、角色） | `service.UserDAO.…`、`service.PaymentStore.…` |
+| `dependencies` + `d()` | 要注入窄接口或多个下游的服务（对话、记忆、管理员、角色、风控、短信） | `d().memoryDAO.…`、`d().characterClient.…` |
+| 包级变量 | 依赖少、DAO 为主的服务（用户、文件、计费） | `service.UserDAO.…`、`service.PaymentStore.…` |
 
-两种都要满足三条：全部集中在 `init.go`；`InitDeps` 只允许调一次，重复调用直接 panic；后台 worker（outbox、定时关单）在 `ShutdownDeps` 里停掉。包级变量形态下 `InitDeps` 用首个依赖非空判断重复初始化，`ShutdownDeps` 把 worker 变量置回 `nil`。
+两种都要满足三条：全部集中在 `init.go`；`InitDeps` 只允许调一次，重复调用直接 panic；后台 worker（outbox、定时关单）在 `ShutdownDeps` 里停掉。包级变量形态下 `InitDeps` 用首个依赖非空判断重复初始化，`ShutdownDeps` 把 worker 变量置回 `nil`。没有后台 worker 的服务可以不写 `ShutdownDeps`。
 
-## 公共演进：网关公共库 `[主]`
+## 公共演进：从本地 `common/` 到独立仓库 cwgokit `[主]`
 
-两个仓库都有独立 module `hcommon/`，`common/` 保持零 Hertz 依赖——这条边界是共有的。差别在网关自己还剩多少公共代码：
+公共代码经历了三个阶段，每个阶段解决的问题不同：
 
-| | 对照库 `hcommon/` | 网关里剩下的 |
+| 阶段 | 形态 | 解决的问题 |
 |---|---|---|
-| 对照库 | `accesslogx`、`corsx`、`encodingx`、`errorx`、`signx` | `biz/utils/{resp,reqctx,scene}.go`：响应信封仍在网关内 |
-| 主参考库 | `pbjson`、`responsex`、`mw` | 无 `biz/utils/`；`biz/mw/auth.go` 只剩身份模型相关的部分 |
+| 1 | 公共代码散在各服务 `biz/` 里，两个网关各有一份 | — |
+| 2 | 业务仓库内独立 module `common/`（零 Hertz）+ `hcommon/`（网关） | 单仓内不重复，边界清楚 |
+| 3 | 抽成独立仓库 `cwgokit`（核心库 + `hertz/`） | 多个业务仓库共用；核心库不被 Hertz 传递依赖污染 |
 
-主参考库把响应信封也抽了出去，因为信封的 wire 契约（protojson、字符串 timestamp）和绑定配置是 `apigw` / `admingw` 必须完全一致的，留在各自网关里迟早漂移。新仓库从一开始就按主参考库的划分放代码。
+对照库停在阶段 2 之前（响应信封仍在各网关 `biz/utils/`），主参考库走完了阶段 3。新仓库直接按阶段 3 的划分放代码。
 
-主参考库曾把网关配置也抽成 `hcommon/pkg/confx`，后来因为 `hz` 生成依赖 `<module>/conf` 路径又撤回各网关本地。**配置包是例外，不要合并。** `common/gwjson`（纯编码器）后来也迁成了 `hcommon/pkg/pbjson`：它虽不 import Hertz，但只服务网关的 HTTP wire 语义，放在 `hcommon` 边界更清楚。
+**配置包是例外，不要抽走。** 主参考库曾把网关配置抽成公共库里的 `confx`，后来因为 `hz` 生成依赖 `<module>/conf` 路径又撤回各网关本地。被生成器按路径引用的包不能动。
+
+**`pbjson` 不 import Hertz 但仍在 `cwgokit/hertz`。** 它服务的是网关 HTTP wire 语义，放在核心库会让"零 Hertz 依赖"这条边界失去意义——边界按"谁用它"划，不只按 import 划。
 
 ## 与对照库的差异
 

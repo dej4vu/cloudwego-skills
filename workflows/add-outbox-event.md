@@ -10,11 +10,13 @@
 
 ### 1. 定义事件
 
-在 `common/mq` 定义消息结构（`{Event}Msg`）和 topic 基名常量。规则：
+在业务仓库的 `mq` 模块（`<repo>/mq`，独立 Go module，生产者与消费者共用）定义消息结构（`{Event}Msg`）和 topic 基名常量。规则：
 
 - 字段 json tag 用 snake_case；手机号等 PII 不进消息。
 - 带一个 `request_id` 字段作为消费端幂等键。
 - 代码里只有 topic 基名，环境后缀（`_test` / `_gray`）由各环境配置注入，不要写死在常量里。
+- 消息契约是产品契约，**不进 cwgokit**；一个仓库一个 `mq` 模块，不按服务再拆。
+- 生产方和消费方的 `go.mod` 都要 `replace <module>/mq => ../../mq`（或在根 `go.work` 里 `use ./mq`），`make gen-svc` 会自动补这条 replace。
 
 在 `app/queue/biz/handler/handler.go` 的 `handlerFactories` 登记 topic → handler 工厂。漏登记时 queue 启动直接报 `unknown topic`。
 
