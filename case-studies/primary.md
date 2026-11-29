@@ -6,7 +6,7 @@
 
 一个带实时流式输出与在线支付的 C 端产品的服务端。Go 单仓多服务，Kitex RPC + Hertz HTTP，Protobuf IDL，MySQL / Redis / Kafka / Etcd。
 
-它是本 skill 的**主规范来源**：相对对照库，它在依赖装配、流式、异步可靠性、网关 JSON 契约、数据访问约定五个方面做了演进。
+它是本 skill 的**主规范来源**：相对对照库，它在依赖装配、流式、异步可靠性、网关 JSON 契约、数据访问约定、公共库抽离六个方面做了演进。下文每段"演进"写的是动因与最终形态；公共代码的位置以最终形态为准，演进中途的 `common/`、`hcommon/` 路径只在叙述里出现。
 
 ## 服务划分
 
@@ -104,8 +104,8 @@ outbox 是已落库业务事件的唯一发布路径。
 
 **做法**：三层各管一件事。
 
-1. **`hcommon/pkg/pbjson`**（最初在 `common/gwjson`，后迁入）：纯编码器。信封 wire 契约固定为 `{code, msg, data, timestamp}`，`data` 走 protojson（`int64` → 字符串，零值保留，`EmitUnpopulated`），`timestamp` 也输出字符串；`Encoder` 走 `sync.Pool`。
-2. **`hcommon/pkg/responsex`**：三个入口按**分支**分类而不是按文案猜——`SendBindErrorResponse` 只给 `BindAndValidate` 失败，`SendErrResponse` 只给业务分支。业务错误原样透传，其余一律"服务繁忙"。
+1. **`cwgokit/hertz/pbjson`**（演进时在 `hcommon/pkg/pbjson`，最初在 `common/gwjson`）：纯编码器。信封 wire 契约固定为 `{code, msg, data, timestamp}`，`data` 走 protojson（`int64` → 字符串，零值保留，`EmitUnpopulated`），`timestamp` 也输出字符串；`Encoder` 走 `sync.Pool`。
+2. **`cwgokit/hertz/responsex`**（演进时在 `hcommon/pkg/responsex`）：三个入口按**分支**分类而不是按文案猜——`SendBindErrorResponse` 只给 `BindAndValidate` 失败，`SendErrResponse` 只给业务分支。业务错误原样透传，其余一律"服务繁忙"。
 3. **`responsex.BindConfig`**：请求绑定也走 protojson，`int64` 同时接受字符串与数字，未知字段忽略。
 
 ```go
@@ -129,16 +129,31 @@ responsex.SendSuccessResponse(ctx, c, consts.StatusOK, resp)
 
 **问题**：直接用 kafka-go 时，生产端默认重试 10 次 × 10s 超时能把请求路径卡住 100s；消费端失败处理、DLQ、停机语义每个消费者各写一遍。
 
-**做法**：`common/queue/kq` 统一封装。生产端默认同步、`RequiredAcks=all`、重试 3 次 × 5s（最坏 15s）、hash 分区；消费端一个 Reader 订阅全部 topic 按 `msg.Topic` 分发，进程内指数退避重试，耗尽后进统一 DLQ，`kq.Permanent` 标记必然失败的错误不重试，停机时在途消息不进 DLQ 不提交。
+**做法**：`kq` 统一封装（演进时在 `common/queue/kq`，现为 `cwgokit/queue/kq`）。生产端默认同步、`RequiredAcks=all`、重试 3 次 × 5s（最坏 15s）、hash 分区；消费端一个 Reader 订阅全部 topic 按 `msg.Topic` 分发，进程内指数退避重试，耗尽后进统一 DLQ，`kq.Permanent` 标记必然失败的错误不重试，停机时在途消息不进 DLQ 不提交。
 
 两个仓库都用了 `kq`，主参考库把它写成了规范并补齐 DLQ 重放工具。
+
+## 演进 7：公共库抽离
+
+**问题**：`common/` + `hcommon/` 两个本地 module 只能靠 `go.work` 或 `replace` 引用，第二个仓库想复用就得拷贝；错误构造入口散在生成代码里（`kitex_gen/errno.NewBizError`）与公共库各一份；锁、限流是包级单例，测试里换不掉实现。
+
+**做法**：公共代码抽成独立仓库 `github.com/dej4vu/cwgokit`，两个 module 同步发版（核心库打 `vX.Y.Z`，网关库打 `hertz/vX.Y.Z`）：
+
+- 核心库零 Hertz 依赖：`gormx`、`cachex`、`queue/kq`、`redislock`、`ratelimit`、`bizerr`、`serversuite`、`clientsuite`、`logx`、`ipx` 等。
+- import 了 Hertz 的进 `cwgokit/hertz`：`responsex`、`pbjson`、`mw`。
+- 业务事件契约（消息结构 + topic 常量）**不进** cwgokit，留在业务仓库的独立 `mq` 模块。
+- 错误构造收敛到一个入口：`bizerr.New` 接受任何 `~int32` 码值，通用码（`bizerr.Params`）与 IDL 业务码（`rpc_gen/kitex_gen/errno` 的 `Err_*`）同一入口；生成代码只保留码值，`NewBizError` 删除，`make check-errno` 守护。
+- 锁与限流改为实例（`redislock.NewLocker(client)`、`ratelimit.NewLimiter(client)`），在服务的 `init.go` 里构造后放进依赖。
+- 网关配置包**没有**跟着抽：`hz` 生成的模板按固定路径引用 `<module>/conf`，抽走后 `make gen-gw` 直接失败。被生成器按路径引用的包不能动。
+
+**收益**：第二个仓库靠 `go.mod` 直接依赖，不再拷贝；公共库独立测试、独立发版；错误构造与判断只有一个入口，测试可以注入不同的锁与限流实现。
 
 ## 其他约定
 
 - 网关不碰数据，只做接入、认证、路由、pack。
 - 每张表一个 owner；整个项目共用一个库，但不跨服务读写表。
 - DAO 用 GORM 官方泛型 `gorm.Interface[*model.X]`，缓存以 `cacheRepo` / `countCache` 协作者内嵌，没有独立 `repo` 层；方法名前缀表达缓存语义（`GetBy` 走缓存、`FindBy` 直查）。
-- 网关公共代码在 `hcommon/`，`common/` 零 Hertz 依赖。
+- 公共代码在独立仓库 `cwgokit`：核心库零 Hertz 依赖，import 了 Hertz 的在 `cwgokit/hertz`。
 - 业务代码用 `gopool.Go` 而不是裸 `go`。
 - 测试按 `[logic]` / `[glue]` / `[mixed]` 分级，不追求覆盖率。
 - 所有网关端点 POST，IDL 带三个注解；整型字段宽度按判定表选，`make check-proto` 守护。
@@ -153,3 +168,4 @@ responsex.SendSuccessResponse(ctx, c, consts.StatusOK, resp)
 | 第三方回调 | 行锁 + 幂等键 + 状态机 | 任何至少一次投递的入口 |
 | proto 响应直接出 HTTP | protojson 编解码 + 按分支分类的错误入口 | 任何用 protojson 的网关 |
 | 热点读 | DAO 内嵌 `cacheRepo` | 读多写少的实体 |
+| 第二个仓库要复用公共代码 | 抽成独立仓库，按"是否 import Hertz"切两个 module | 一个团队维护两个以上同栈仓库时 |
