@@ -11,13 +11,15 @@ Kafka（`kq`）、outbox、消费幂等、支付幂等、锁与限流。
 
 ## Kafka 封装 `kq` `[主]`
 
-仓库不直接用 kafka-go，统一走 `common/queue/kq`。链路：
+仓库不直接用 kafka-go，统一走 `cwgokit/queue/kq`。链路：
 
 ```text
 Pusher（各 RPC 服务的 biz/producer）→ Kafka Topic → app/queue（单个 Reader 订阅全部 topic）→ 按 msg.Topic 分发 → Handler
 ```
 
-消息契约（结构体 + topic 常量）放 `common/mq`，生产者与消费者共用；序列化用 `sonic`。手机号等 PII 不进消息。
+消息契约（结构体 + topic 常量）放业务仓库的独立 `mq` 模块（`<module>/mq`，在 `go.work` 里，各服务 `go.mod` 用 `replace` 指向本地），生产者与消费者共用；序列化用 `sonic`。手机号等 PII 不进消息。
+
+**消息契约不进 cwgokit。** 它是产品契约（topic 名、字段、幂等键），换了产品就没意义；cwgokit 只放与产品无关的封装。一个仓库一个 `mq` 模块，不要按服务再拆。
 
 ### topic 与环境隔离
 
@@ -269,19 +271,22 @@ func (s *PaymentStore) ApplyPayment(ctx context.Context, orderNo string) error {
 
 ## 分布式锁 `[主]`
 
-基于 Redis（`bsm/redislock`），包路径 `common/redislock`。在各服务 `main.go` 里 `redislock.InitLocker(redisClient)` 初始化后使用，防止同一资源的并发操作（重复提交、重复触发）：
+基于 Redis（`bsm/redislock`），包路径 `cwgokit/redislock`。它**没有包级单例**，`Locker` 绑定一个 Redis 实例，在服务的 `init.go` 里构造后放进依赖：
 
 ```go
-lock, err := redislock.Locker.Obtain(s.ctx, "lock:payment:"+orderNo, 30*time.Second, nil)
+// init.go
+locker: redislock.NewLocker(rdal.RedisClient),
+
+// {method}.go
+lock, err := d().locker.ObtainWithRetry(s.ctx, "lock:payment:"+orderNo, 30*time.Second)
 if err != nil {
-    return nil, errno.NewBizError(errno.Err_ServiceErr, "请稍后再试")
+    return nil, bizerr.New(bizerr.ServiceErr, "请稍后再试")
 }
 defer lock.Release(s.ctx)
 ```
 
 | API | 语义 |
 |---|---|
-| `Locker.Obtain(ctx, key, ttl, opts)` | 阻塞到拿到锁 |
 | `ObtainWithRetry(ctx, key, ttl)` | 带重试获取，按 1s 线性重试 |
 | `TryObtain(ctx, key, ttl)` | 只试一次：拿到 `(true, nil)`，被占 `(false, nil)`，Redis 故障 `(false, err)` |
 | `TryObtainLock(ctx, key, ttl)` | 只试一次：拿到返回锁，被占 `(nil, nil)`，Redis 故障 `(nil, err)` |
@@ -290,15 +295,21 @@ defer lock.Release(s.ctx)
 
 ## 限流 `[主]`
 
-基于 Redis（`go-redis/redis_rate`），包路径 `common/ratelimit`，`main.go` 里 `ratelimit.InitLimiter(redisClient)` 初始化：
+基于 Redis（`go-redis/redis_rate`），包路径 `cwgokit/ratelimit`。同样是实例，不是包级函数：
 
 ```go
-if !ratelimit.AllowPerMinute(s.ctx, "admin:login:"+req.Mobile, 3) {
-    return nil, errno.NewBizError(errno.Err_TooManyRequest, "请稍后再试")
+// init.go
+limiter: ratelimit.NewLimiter(rdal.RedisClient),
+
+// {method}.go
+if !d().limiter.AllowPerMinute(s.ctx, "admin:login:"+req.Mobile, 3) {
+    return nil, bizerr.New(bizerr.TooManyRequest, "请稍后再试")
 }
 ```
 
-`AllowPerMinute` / `AllowPerSecond` / `AllowPerHour` 三个入口，签名都是 `(ctx, key, rate) bool`。实际调用点的 key：`admin:login:{mobile}`、`admin:login:ip:{ip}`、`user:refresh:{userId}`。
+`AllowPerMinute` / `AllowPerSecond` / `AllowPerHour` 三个入口，签名都是 `(ctx, key, rate) bool`。注意 `NewLimiter(nil)` 返回的空实例在调用时**一律返回 `false`**（fail-closed，记 Error 日志）——不是放行。所以 Redis 客户端没初始化时，所有挂了限流的接口会全部被拒，表现为"请稍后再试"。配置缺失要在 `InitDeps` 里 fail-fast，不要等到请求时才发现。
+
+实际调用点的 key：`admin:login:{mobile}`、`admin:login:ip:{ip}`、`user:refresh:{userId}`。
 
 敏感操作先限流再加锁（管理员登录就是先按 IP 按小时、再按手机号按分钟限流，然后加锁）。限流 key 的格式是 `{domain}:{action}:{dimension}:{id}`。（仓库规范里的 key 表与示例前后不一致，以代码为准。）
 

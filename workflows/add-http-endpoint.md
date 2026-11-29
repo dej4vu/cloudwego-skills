@@ -82,11 +82,11 @@ func NewGetOrderDetailService(ctx context.Context, c *app.RequestContext) *GetOr
 
 func (s *GetOrderDetailService) Run(req *gworder.GetOrderDetailReq) (*gworder.GetOrderDetailResp, error) {
     if req == nil {
-        return nil, errno.NewBizError(errno.Err_Params, "请求参数不完整")
+        return nil, bizerr.New(errno.Err_Params, "请求参数不完整")
     }
     userId := mw.UserID(s.RequestContext)
     if userId <= 0 {
-        return nil, errno.NewBizError(errno.Err_UserTokenInvalid, "登录状态无效")
+        return nil, bizerr.New(errno.Err_UserTokenInvalid, "登录状态无效")
     }
     resp, err := rpc.OrderClient.GetOrderDetail(s.Context, &rpcorder.GetOrderDetailReq{
         UserId: userId, ProductId: req.GetProductId(),
@@ -101,7 +101,7 @@ func (s *GetOrderDetailService) Run(req *gworder.GetOrderDetailReq) (*gworder.Ge
 
 service 只返回 error，不构造响应。身份从 `mw.UserID` 取，不在 `Run` 里解析 token。需要 request id 用 `hmw.RequestID(s.RequestContext)`。
 
-`req == nil` 或必填字段为空时返回 `errno.NewBizError(errno.Err_Params, "请求参数不完整")`；`userId <= 0` 返回 `Err_UserTokenInvalid`。RPC 失败时 `hlog.CtxErrorf` 带上 request id 与关键参数，再把 `err` 原样返回，由 handler 的 `SendErrResponse` 决定响应。
+`req == nil` 或必填字段为空时返回 `bizerr.New(errno.Err_Params, "请求参数不完整")`；`userId <= 0` 返回 `Err_UserTokenInvalid`。RPC 失败时 `hlog.CtxErrorf` 带上 request id 与关键参数，再把 `err` 原样返回，由 handler 的 `SendErrResponse` 决定响应。
 
 把调用方环境传给下游时用 `support.go` 的 `clientInfo(c)`（IP、`deviceId`、`platform`、`appVersion`、`deviceModel`、`registerSource` 头）。
 
@@ -130,10 +130,10 @@ func _getorderdetailMw() []app.HandlerFunc {
 | 情况 | 怎么触发 | 期望 |
 |---|---|---|
 | 成功 | 正常请求 | `code=0`，`data` 按 protojson（`int64` 是字符串） |
-| 业务错误 | 让 RPC 返回 `errno.NewBizError` | 原码原文案 |
+| 业务错误 | 让 RPC 返回 `bizerr.New` | 原码原文案 |
 | 未登录 | 不带 `Authorization` | `Err_UserTokenInvalid` + "登录状态无效" |
 | 参数错误 | 发非法 JSON 或类型不符的字段 | `Err_Params` + "请求参数不合法" |
-| 下游故障 | 停掉 RPC 服务 | `Err_Params` + "服务繁忙，请稍后再试"，日志里有原始错误 |
+| 下游故障 | 停掉 RPC 服务 | `Err_ServiceErr` + "服务繁忙，请稍后再试"，日志里有原始错误 |
 
 响应头里应有 `X-Request-Id`。访问日志那一行应有 `ipLocation=`，且**不含** `xff=`。
 

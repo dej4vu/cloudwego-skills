@@ -42,7 +42,7 @@ metadata:
 |---|---|
 | 修好的 cwgo client 模板（纯流式服务也能编译、gofmt 干净） | [templates/cwgo/kitex-client/](templates/cwgo/kitex-client/) |
 | Kitex 服务的依赖装配与 service 桩 | [templates/kitex/](templates/kitex/) |
-| 网关响应信封（待同步到 `responsex` 形态）、SSE 桥接 | [templates/hertz/](templates/hertz/) |
+| SSE 桥接 | [templates/hertz/](templates/hertz/) |
 | 网关端点的 IDL 注解片段 | [templates/protobuf/](templates/protobuf/) |
 | outbox worker 与幂等消费 | [templates/async/](templates/async/) |
 
@@ -62,10 +62,10 @@ metadata:
 4. **优先走 Makefile。** 仓库有 `make gen-*` / `make build` / `make test` 时用它们；裸命令只在 Makefile 不存在或目标缺失时使用，且参数必须与 Makefile 里的保持一致。
 5. **网关不碰数据。** `apigw` / `admingw` 只做接入、认证、路由、pack；不直连数据库，不承载领域事实。每张表只有一个 owner service。
 6. **请求上下文一路透传。** 业务代码用请求 `ctx`；流式方法用 `stream.Context()`。不要用 `context.Background()` 承载请求生命周期的工作。
-7. **错误带稳定码。** RPC 业务错误用 `errno.NewBizError`；网关 service 直接 `return nil, err`，由统一的响应函数决定 HTTP 表现。
+7. **错误带稳定码。** 业务错误用 `bizerr.New(code, msg)`（`cwgokit/bizerr`，通用码与 IDL 业务码同一入口）；网关 service 直接 `return nil, err`，由统一的响应函数决定 HTTP 表现。
 8. **验证到能跑。** 每个逻辑单元结束时至少完成 `make build`；纯逻辑补 TDD。改了生成流程就重新生成并确认 diff 干净。
 9. **网关错误按分支选入口。** handler 里 `BindAndValidate` 失败调 `SendBindErrorResponse`，`service.Run` 返回错误调 `SendErrResponse`，不按错误文案猜分类。
-10. **公共代码放对地方。** import 了 Hertz 的公共代码放 `hcommon/`，`common/` 零 Hertz 依赖；两个网关共用的东西不要在各自 `biz/` 里复制。
+10. **公共代码放对地方。** 跨服务通用的运行时组件（缓存、GORM、Kafka 封装、锁、限流、日志、错误码、Kitex suite）放独立仓库 `cwgokit`；import 了 Hertz 的放 `cwgokit/hertz`，核心库零 Hertz 依赖。业务事件契约（消息结构 + topic 常量）留在业务仓库的独立 `mq` 模块，不进 cwgokit。两个网关共用的东西不要在各自 `biz/` 里复制。
 11. **DAO 命名即缓存语义。** `GetBy*` 走缓存并标 `// cached`，`FindBy*` 直查；执行器用官方 `gorm.Interface[*model.X]`，不持有 `db *gorm.DB` 字段。
 
 ## 不要做的事
@@ -86,3 +86,4 @@ metadata:
 
 - SSE 部分的协议仍在调整，[streaming-sse.md](references/streaming-sse.md)、[add-streaming-endpoint.md](workflows/add-streaming-endpoint.md) 与 `stream-sse` fixture 暂不作为规范。
 - `fixtures/hertz-greet` 与 [templates/hertz/resp.go.tmpl](templates/hertz/resp.go.tmpl) 仍是旧的 `biz/utils` 三层匹配实现，与 [hertz-gateway.md](references/hertz-gateway.md) 描述的 `responsex` 两入口形态不一致，待同步。
+- 公共库已从主参考库的本地 `common/` + `hcommon/` 抽成独立仓库 `github.com/dej4vu/cwgokit`（核心库 + `cwgokit/hertz` 两个 module），消息契约独立成业务仓库内的 `mq` 模块。文档已按新路径描述，但 fixture 仍是单仓自包含形态（没有外部 cwgokit 依赖），两者不冲突：fixture 演示的是形状，不是依赖来源。

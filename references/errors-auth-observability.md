@@ -4,7 +4,14 @@
 
 ## 错误码 `[主]`
 
-错误码定义在 `idl/errno/errno.proto`，是一个 protobuf 枚举，用 `make gen-errno` 生成到 `rpc_gen/kitex_gen/errno`。所有服务共用同一份。
+错误码有**两个来源**，不要混：
+
+| 来源 | 位置 | 内容 |
+|---|---|---|
+| 通用码 | `cwgokit/bizerr` | 跨服务通用的 `Success` / `NoRoute` / `NoMethod` / `Params` / `TooManyRequest` / `ServiceErr` / `NetworkTimeout` / `RecordNotFound` / `RecordAlreadyExist` |
+| 业务码 | `idl/errno/errno.proto` → `make gen-errno` → `rpc_gen/kitex_gen/errno` | 按域划分千位段的业务枚举 |
+
+通用码的数值与 `idl/errno/errno.proto` 里保留的那份是**同一组值**（两处都定义了 `10000` 段），IDL 那份是为了让 proto 契约自描述。代码里通用码用 `bizerr.Params`，业务码用 `errno.Err_UserTokenInvalid`，都用 `bizerr.New` 构造。
 
 ```protobuf
 enum Err {
@@ -66,14 +73,24 @@ enum Err {
 ## RPC 侧怎么返回错误 `[主]`
 
 ```go
+import (
+    "github.com/dej4vu/cwgokit/bizerr"
+    "<module>/rpc_gen/kitex_gen/errno"
+)
+
 // 业务错误：带稳定码和面向用户的文案
-return nil, errno.NewBizError(errno.Err_RecordNotFound, "用户不存在")
+return nil, bizerr.New(errno.Err_RecordNotFound, "用户不存在")
+
+// 通用码直接用 cwgokit 的常量
+return nil, bizerr.New(bizerr.TooManyRequest, "请稍后再试")
 
 // 内部错误：包装后向上，最外层决定映射
 return nil, fmt.Errorf("failed to create user: %w", err)
 ```
 
 跨层返回的错误必须带上下文（`%w` 包装）。不要把底层错误转成无信息的字符串，也不要把内部错误包装成 `Err_ServiceErr` 后丢掉原始信息——日志里需要能看到根因。
+
+判断错误码用 `bizerr.Is(err, code)`，不要用 `errors.Is`：`bizerr.New` 返回的是 `*GRPCBizStatusError`，与裸 `Code` 不相等。取码值与文案用 `bizerr.From(err)`。
 
 ## 网关侧怎么映射 `[主]`
 
@@ -90,20 +107,20 @@ flowchart TD
   C1 -->|是| R2[code / msg 原样透传]
   C1 -->|否| C2{errors.As errno.Err?}
   C2 -->|是| R2
-  C2 -->|否| R3[code = Params<br/>msg = 服务繁忙，请稍后再试]
+  C2 -->|否| R3[code = ServiceErr<br/>msg = 服务繁忙，请稍后再试]
 ```
 
 | 入口 | 用在哪 | 兜底 |
 |---|---|---|
 | `SendBindErrorResponse` | `c.BindAndValidate` 失败 | 固定 `Err_Params` + "请求参数不合法" |
-| `SendErrResponse` | `service.Run` 返回错误 | 非业务错误 `Err_Params` + "服务繁忙，请稍后再试" |
+| `SendErrResponse` | `service.Run` 返回错误 | 非业务错误 `Err_ServiceErr` + "服务繁忙，请稍后再试" |
 
 要点：
 
 - HTTP 状态恒为 200，结果在 JSON 的 `code` 里。
 - 业务错误保留 RPC 侧的码与文案；其余错误对客户端只有"服务繁忙"，不向前端泄露内部信息，原始错误写 `hlog.CtxErrorf`。
 - 绑定错误一定要走 `SendBindErrorResponse`。Hertz 的绑定错误是 `fmt.Errorf` 出来的无类型错误，`errors.As` 识别不了；把它送进 `SendErrResponse` 会被报成"服务繁忙"，客户端以为是服务端故障。
-- 认证中间件失败也走 `SendErrResponse`，但传入的是自造的 `errno.NewBizError(errno.Err_UserTokenInvalid, "登录状态无效")`，所以是业务错误透传。
+- 认证中间件失败也走 `SendErrResponse`，传入的是自造的业务错误（`bizerr.New(errno.Err_UserTokenInvalid, "登录状态无效")`），所以是业务错误透传。
 
 ## 日志选型 `[主]`
 

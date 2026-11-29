@@ -15,7 +15,7 @@ func NewListOrderService(ctx context.Context) *ListOrderService {
 
 func (s *ListOrderService) Run(req *order.ListOrderReq) (resp *order.ListOrderResp, err error) {
     if req.GetUserId() == 0 {
-        return nil, errno.NewBizError(errno.Err_Params, "请求参数不完整")
+        return nil, bizerr.New(bizerr.Params, "请求参数不完整")
     }
     items, err := d().orders.ListByUser(s.ctx, req.GetUserId())
     if err != nil {
@@ -94,30 +94,45 @@ var (
 )
 
 func InitClient() {
-    suite := client.WithSuite(clientsuite.CommonGrpcClientSuite{
-        CurrentServiceName: consts.OrderServiceName,
+    suiteOpts, err := clientsuite.CommonGrpcClientSuite{
+        CurrentServiceName: "order",
         RegistryAddr:       strings.Join(conf.GetConf().Registry.RegistryAddress, ","),
-    })
-    var err error
-    if InventoryClient, err = inventoryservice.NewClient(consts.InventoryServiceName, suite); err != nil {
+    }.Options()
+    if err != nil {
         panic(err)
     }
-    if RiskClient, err = riskservice.NewClient(consts.RiskServiceName, suite); err != nil {
+    if InventoryClient, err = inventoryservice.NewClient("inventory", suiteOpts...); err != nil {
+        panic(err)
+    }
+    if RiskClient, err = riskservice.NewClient("risk", suiteOpts...); err != nil {
         panic(err)
     }
 }
 ```
 
-`main` 里在 `service.InitDeps()` 之前调用。client 创建失败直接 panic，服务不应该带着残缺的下游启动。
+**`Options()` 返回 `([]Option, error)`，不是 Kitex 的 `Suite` 接口。** Kitex 的 `client.WithSuite` / `server.WithSuite` 要求 `Options() []Option`，签名多了个 `error` 就编译不过。所以 cwgokit 的两个 suite 都要显式调 `.Options()`、判 `err`，再把切片展开传进去（`suiteOpts...`），不要写 `client.WithSuite(clientsuite.CommonGrpcClientSuite{...})`。
+
+`CurrentServiceName` 和 `NewClient` 的目标服务名直接写字符串或本服务的常量，不要为了一组服务名再引一个 `consts` 包——服务名注册表属于业务契约，不进公共库。
+
+`main` 里在 `service.InitDeps()` 之前调用（`dependencies` 形态的服务必须这样，因为 `InitDeps` 要把 client 装进去）。client 创建失败直接 panic，服务不应该带着残缺的下游启动。
 
 ## 错误 `[主]`
 
-业务错误用 `errno`，带稳定码和面向用户的文案：
+业务错误用 `bizerr`，带稳定码和面向用户的文案。`bizerr` 包在 `cwgokit/bizerr`，提供构造、判断和解析，并定义跨服务通用码；业务码来自各服务 IDL 生成的 `rpc_gen/kitex_gen/errno`（包名 `errno`，只放码值），两者混用：
 
 ```go
-return nil, errno.NewBizError(errno.Err_NotFound, "用户不存在")
-return nil, errno.NewBizError(errno.Err_ServiceErr, "内部服务错误")
+import (
+    "github.com/dej4vu/cwgokit/bizerr"
+    "<module>/rpc_gen/kitex_gen/errno"
+)
+
+// 业务码：来自 IDL 生成代码，按 int32 传值
+return nil, bizerr.New(errno.Err_UserTokenInvalid, "登录状态无效")
+// 通用码：cwgokit 自带
+return nil, bizerr.New(bizerr.Params, "请求参数不完整")
 ```
+
+`rpc_gen/kitex_gen/errno` 里由 protoc 生成的 `Err` 枚举自己实现了 `BizStatusErrorIface`，但只放码值，不提供构造器。构造和判断统一走 cwgokit：`bizerr.New` 接受任何 `~int32` 的码值，通用码用 `bizerr.Params`、业务码用 `errno.Err_*`，一个入口；判断错误码用 `bizerr.Is(err, code)`——`New` 返回的是 `*GRPCBizStatusError`，与裸 `Code` 不相等，`errors.Is` 只对裸 `Code` 成立。旧写法 `NewBizError` / `NewBizErrorWithExtra` / `IsBizErr` 与包名 `cwgokit/errno` 已删除，主参考库用 `make check-errno` 守护。
 
 内部错误（DAO、下游 RPC）用 `%w` 包装后向上返回，由最外层决定映射；不要在 service 里把底层错误吞成 `nil` 或换成无信息的字符串：
 
@@ -144,14 +159,27 @@ gopool.Go(worker.Run)
 func main() {
     opts := kitexInit()
     dal.Init()
-    service.InitDeps()
     rpc.InitClient()
+    service.InitDeps()
     svr := orderservice.NewServer(new(OrderServiceImpl), opts...)
     server.RegisterShutdownHook(func() { service.ShutdownDeps() })
     if err := svr.Run(); err != nil { klog.Error(err.Error()) }
 }
 ```
 
-硬约束只有一条：`InitDeps` 在接收请求前完成，`ShutdownDeps` 注册为 shutdown hook，先停 worker 再关连接。`rpc.InitClient()` 与 `service.InitDeps()` 的先后**按服务现状**：主参考库多数服务是 `dal.Init → InitDeps → InitClient`（`InitDeps` 不依赖下游 client），对话、记忆两个服务反过来（它们的 `InitDeps` 要把 client 装进 `dependencies`，必须先 `InitClient`）。改一个服务时看它 `main.go` 现在的顺序，不要调换。
+硬约束只有一条：`InitDeps` 在接收请求前完成，`ShutdownDeps` 注册为 shutdown hook，先停 worker 再关连接。`rpc.InitClient()` 与 `service.InitDeps()` 的先后**按服务现状**：包级变量形态的服务多数是 `dal.Init → InitDeps → InitClient`（`InitDeps` 不依赖下游 client），`dependencies` 形态的服务反过来（它们的 `InitDeps` 要把 client 装进 `dependencies`，必须先 `InitClient`）。改一个服务时看它 `main.go` 现在的顺序，不要调换。
+
+`kitexInit` 里的服务端 suite 同样走 `.Options()`：
+
+```go
+suiteOpts, err := serversuite.CommonServerSuite{
+    CurrentServiceName: conf.GetConf().Kitex.Service,
+    RegistryAddr:       conf.GetConf().Registry.RegistryAddress[0],
+}.Options()
+if err != nil {
+    panic(err)
+}
+opts = append(opts, suiteOpts...)
+```
 
 日志用 Kitex 的 zap 适配器（`kitex-contrib/obs-opentelemetry/logging/zap`）写轮转文件，`BufferedWriteSyncer` 每秒 flush；shutdown hook 里先 `Sync()` 再 `ShutdownDeps()`。`svr.Run()` 失败要 `os.Exit(1)`，让编排系统感知启动失败。

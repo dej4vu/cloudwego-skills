@@ -64,7 +64,7 @@ cd app/{svc} && cwgo server --type RPC --service {svc} --module <mod>/app/{svc} 
 
 ### 7. 实现 service 方法
 
-每个方法只写编排，通过 `d()` 取依赖。参数校验用 `errno.NewBizError(errno.Err_Params, ...)`。
+每个方法只写编排，通过 `d()` 取依赖。参数校验用 `bizerr.New(bizerr.Params, ...)`。
 
 **完成条件**：`make test svc={svc}` 通过；`[logic]` 函数有测试。
 

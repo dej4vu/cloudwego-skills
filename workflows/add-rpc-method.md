@@ -30,7 +30,7 @@ make gen-svc svc={svc}
 ```go
 func (s *GetOrderDetailService) Run(req *order.GetOrderDetailReq) (*order.GetOrderDetailResp, error) {
     if req.GetUserId() == 0 {
-        return nil, errno.NewBizError(errno.Err_Params, "请求参数不完整")
+        return nil, bizerr.New(bizerr.Params, "请求参数不完整")
     }
     setting, err := d().orderSettings.Get(s.ctx, req.GetUserId(), req.GetProductId())
     if err != nil {
