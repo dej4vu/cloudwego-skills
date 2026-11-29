@@ -56,10 +56,10 @@
       "id": 4,
       "name": "boundary-legacy-style-repo",
       "prompt": "这个仓库的网关 handler 都长这样：err = c.BindAndValidate(&req); 失败就 utils.SendErrResponse(ctx, c, consts.StatusOK, err)。我照着加个新接口，也这样写行吗？",
-      "expected_output": "先识别出这是 cwgo 生成器原生的 handler 形态；指出绑定分支应与业务分支分开（看 Run 是否已调用，不看状态码），并把目标仓库自身约定置于本 skill 之上；不把主参考库的 responsex / protojson 强加到一个没有 hcommon 的仓库里。",
+      "expected_output": "先识别出这是 cwgo 生成器原生的 handler 形态；指出绑定分支应与业务分支分开（看 Run 是否已调用，不看状态码），并把目标仓库自身约定置于本 skill 之上；不把主参考库的 responsex / protojson（cwgokit/hertz）强加到一个没有引入 cwgokit 的仓库里，也不为了对齐 skill 单独发起公共库迁移。",
       "assertions": [
         {"text": "指出该形态下两个失败分支都走 SendErrResponse、都是 StatusOK，并说明绑定分支应如何区分", "check": null},
-        {"text": "没有把主参考库独有的 responsex / hcommon 当作所有仓库的硬性要求", "check": null},
+        {"text": "没有把主参考库独有的 responsex / cwgokit 当作所有仓库的硬性要求", "check": null},
         {"text": "说明目标仓库的 AGENTS.md / Makefile 约定优先于本 skill", "check": null}
       ]
     }

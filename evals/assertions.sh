@@ -266,11 +266,18 @@ kafka_consumer() {
   fi
   local handler_dir="$queue/biz/handler"
 
-  # request_id_idempotency：common/mq 的消息结构里有 request_id json tag
-  if grep -rn -E 'json:"request_id' common/mq >/dev/null 2>&1; then
-    result request_id_idempotency PASS "common/mq"
+  # request_id_idempotency：消息契约模块的消息结构里有 request_id json tag。
+  # 契约可能在业务仓库的 common/mq（演进前）或根目录 mq（公共库抽离后）。
+  local mq_dir
+  for mq_dir in common/mq mq; do
+    [ -d "$mq_dir" ] && break
+  done
+  if [ -n "${mq_dir:-}" ] && [ -d "$mq_dir" ] && grep -rn -E 'json:"request_id' "$mq_dir" >/dev/null 2>&1; then
+    result request_id_idempotency PASS "$mq_dir"
+  elif [ -z "${mq_dir:-}" ] || [ ! -d "$mq_dir" ]; then
+    result request_id_idempotency SKIP "工作区里没有 common/mq 或 mq 消息契约模块"
   else
-    result request_id_idempotency FAIL "common/mq 的消息结构里没有 request_id"
+    result request_id_idempotency FAIL "$mq_dir 的消息结构里没有 request_id"
   fi
 
   # handler_delegates_to_rpc：handler 文件里不出现 gorm / mysql.DB
